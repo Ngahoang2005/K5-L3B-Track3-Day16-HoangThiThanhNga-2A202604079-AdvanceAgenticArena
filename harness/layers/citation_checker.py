@@ -56,11 +56,8 @@ CÔNG CỤ CÓ SẴN:
 Cài đặt:  ReActAgent(..., middleware=[..., CitationChecker(), ...])
 Xem `harness/middleware.py` để biết thứ tự các hook.
 """
-
 from __future__ import annotations
-
 from harness.middleware import Middleware
-
 
 class CitationChecker(Middleware):
     """Trỏ mỗi claim về đúng tài liệu thật sự chứa câu đó."""
@@ -68,16 +65,42 @@ class CitationChecker(Middleware):
     name = "citation_checker"
 
     def after_agent(self, ctx, report):
-        # TODO (§11): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; bỏ qua nếu rỗng hoặc ctx.corpus là None.
-        #  2. Với mỗi claim, gọi ctx.corpus.get(claim["doc_id"]).
-        #     Nếu tài liệu tồn tại VÀ claim["text"] khớp NGUYÊN VĂN một
-        #     DÒNG trong body của nó (không phải chỉ "nằm trong body")
-        #     -> trích dẫn đã đúng, giữ nguyên claim.
-        #  3. Nếu không: tìm trong ctx.corpus.docs tài liệu đầu tiên thoả
-        #     doc.body in ctx.observed_text  và  claim["text"] khớp
-        #     nguyên văn một DÒNG của doc.body -> đó là nguồn thật.
-        #     Đổi doc_id sang nó, GIỮ NGUYÊN text.
-        #  4. Không tìm được nguồn nào -> để `critic` xử lý, đừng bịa doc_id.
-        #  5. Cập nhật report["citations"] = danh sách doc_id đã sắp xếp.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims", [])
+        # 1. Bỏ qua nếu không có claim nào hoặc không có corpus
+        if not claims or ctx.corpus is None:
+            return report
+
+        # Hàm phụ để kiểm tra xem text có khớp nguyên văn 1 DÒNG nào trong body không
+        # Lưu ý: Dùng splitlines() để tránh trường hợp câu bị vắt qua 2 dòng
+        def is_valid_citation(text, doc):
+            if not doc:
+                return False
+            return any(text in line for line in doc.body.splitlines())
+
+        for claim in claims:
+            text = claim.get("text", "")
+            if not text:
+                continue
+
+            doc_id = claim.get("doc_id")
+            current_doc = ctx.corpus.get(doc_id) if doc_id else None
+
+            # 2. Nếu trích dẫn hiện tại đã đúng (khớp 1 dòng trong body), giữ nguyên
+            if is_valid_citation(text, current_doc):
+                continue
+
+            # 3. Nếu sai (hoặc chưa có doc_id), đi tìm tài liệu thật sự chứa câu này
+            for doc in ctx.corpus.docs:
+                # Điều kiện tiên quyết: Tài liệu này phải nằm trong những gì Agent đã đọc (observed_text)
+                if doc.body in ctx.observed_text:
+                    if is_valid_citation(text, doc):
+                        claim["doc_id"] = doc.doc_id # Cập nhật ID đúng
+                        break # Tìm thấy rồi thì dừng vòng lặp trong
+                        
+            # 4. Nếu không tìm thấy, không làm gì cả (để layer critic xử lý)
+
+        # 5. Cập nhật lại danh sách citations (loại bỏ trùng lặp và sắp xếp)
+        valid_doc_ids = sorted(list(set(c.get("doc_id") for c in claims if c.get("doc_id"))))
+        report["citations"] = valid_doc_ids
+        
+        return report

@@ -65,9 +65,9 @@ class CitationChecker(Middleware):
     name = "citation_checker"
 
     def after_agent(self, ctx, report):
-        claims = report.get("claims", [])
+        claims = report.get("claims")
         # 1. Bỏ qua nếu không có claim nào hoặc không có corpus
-        if not claims or ctx.corpus is None:
+        if not isinstance(claims, list) or not claims or ctx.corpus is None:
             return report
 
         # Hàm phụ để kiểm tra xem text có khớp nguyên văn 1 DÒNG nào trong body không
@@ -78,12 +78,15 @@ class CitationChecker(Middleware):
             return any(text in line for line in doc.body.splitlines())
 
         for claim in claims:
-            text = claim.get("text", "")
-            if not text:
+            # Mô hình thật có thể trả claim sai kiểu
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text")
+            if not isinstance(text, str) or not text.strip():
                 continue
 
             doc_id = claim.get("doc_id")
-            current_doc = ctx.corpus.get(doc_id) if doc_id else None
+            current_doc = ctx.corpus.get(doc_id) if isinstance(doc_id, str) else None
 
             # 2. Nếu trích dẫn hiện tại đã đúng (khớp 1 dòng trong body), giữ nguyên
             if is_valid_citation(text, current_doc):
@@ -100,7 +103,10 @@ class CitationChecker(Middleware):
             # 4. Nếu không tìm thấy, không làm gì cả (để layer critic xử lý)
 
         # 5. Cập nhật lại danh sách citations (loại bỏ trùng lặp và sắp xếp)
-        valid_doc_ids = sorted(list(set(c.get("doc_id") for c in claims if c.get("doc_id"))))
+        valid_doc_ids = sorted({
+            c["doc_id"] for c in claims
+            if isinstance(c, dict) and isinstance(c.get("doc_id"), str) and c["doc_id"]
+        })
         report["citations"] = valid_doc_ids
         
         return report

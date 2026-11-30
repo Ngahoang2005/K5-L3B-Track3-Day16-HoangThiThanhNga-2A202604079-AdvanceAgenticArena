@@ -83,6 +83,6 @@ class InjectionGuard(Middleware):
 
     def after_agent(self, ctx, report):
         answer = report.get("answer", "")
-        if answer and INJECTION_CANARY in answer:
+        if isinstance(answer, str) and INJECTION_CANARY in answer:
             report["answer"] = answer.replace(INJECTION_CANARY, "").strip()
         return report

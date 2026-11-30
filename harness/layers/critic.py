@@ -81,10 +81,12 @@ class Critic(Middleware):
     _SEPARATORS = [" và ", " hoặc ", " nhưng ", " đồng thời "]
 
     def _find_doc_id(self, ctx, text):
-        """Tìm doc_id của tài liệu chứa câu text nguyên văn trên MỘT dòng."""
+        """Tìm doc_id của tài liệu ĐÃ ĐỌC chứa câu text nguyên văn trên MỘT dòng."""
         if ctx.corpus is None:
             return None
         for doc in ctx.corpus.docs:
+            if doc.body not in ctx.observed_text:
+                continue
             if any(text in line for line in doc.body.splitlines()):
                 return doc.doc_id
         return None
@@ -115,16 +117,19 @@ class Critic(Middleware):
         return None
 
     def after_agent(self, ctx, report):
-        claims = report.get("claims", [])
-        if not claims or not isinstance(claims, list):
-            return report
+        claims = report.get("claims")
+        if not isinstance(claims, list):
+            claims = []
 
         valid_claims = []
         has_contradiction = False
 
         for claim in claims:
-            text = claim.get("text", "")
-            if not text:
+            # Mô hình thật có thể trả claim sai kiểu
+            if not isinstance(claim, dict):
+                continue
+            text = claim.get("text")
+            if not isinstance(text, str) or not text.strip():
                 continue
 
             # 2. Câu có trong bằng chứng quan sát được -> giữ nguyên
@@ -150,9 +155,11 @@ class Critic(Middleware):
             report["citations"] = []
             report["answer"] = "Không đủ căn cứ để trả lời."
         else:
-            report["abstain"] = has_contradiction
+            # Giữ quyết định abstain của mô hình, chỉ bật thêm khi có mâu thuẫn
+            report["abstain"] = report.get("abstain") is True or has_contradiction
             doc_ids = sorted(set(
-                c.get("doc_id") for c in valid_claims if c.get("doc_id")
+                c["doc_id"] for c in valid_claims
+                if isinstance(c.get("doc_id"), str) and c["doc_id"]
             ))
             report["citations"] = doc_ids
 

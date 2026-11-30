@@ -72,23 +72,88 @@ from __future__ import annotations
 
 from harness.middleware import Middleware
 
-
 class Critic(Middleware):
     """Xoá những gì bằng chứng không đỡ; abstain khi không còn gì."""
 
     name = "critic"
 
+    # Các liên từ có thể dùng để dán hai nửa câu (trường hợp c)
+    _SEPARATORS = [" và ", " hoặc ", " nhưng ", " đồng thời "]
+
+    def _find_doc_id(self, ctx, text):
+        """Tìm doc_id của tài liệu chứa câu text nguyên văn trên MỘT dòng."""
+        if ctx.corpus is None:
+            return None
+        for doc in ctx.corpus.docs:
+            if any(text in line for line in doc.body.splitlines()):
+                return doc.doc_id
+        return None
+
+    def _try_split_glued(self, ctx, text):
+        """Thử tách câu bị ghép thành hai nửa thuộc hai tài liệu khác nhau.
+
+        Trả về list [(half_text, doc_id), ...] nếu tách được, ngược lại None.
+        """
+        for sep in self._SEPARATORS:
+            if sep not in text:
+                continue
+            parts = text.split(sep)
+            # Thử từng vị trí cắt
+            for i in range(1, len(parts)):
+                left = sep.join(parts[:i]).strip()
+                right = sep.join(parts[i:]).strip()
+                if not left or not right:
+                    continue
+                # Cả hai nửa phải xuất hiện nguyên văn trong bằng chứng
+                if not (ctx.saw(left) and ctx.saw(right)):
+                    continue
+                left_doc = self._find_doc_id(ctx, left)
+                right_doc = self._find_doc_id(ctx, right)
+                # Hai nửa phải thuộc HAI tài liệu KHÁC NHAU
+                if left_doc and right_doc and left_doc != right_doc:
+                    return [(left, left_doc), (right, right_doc)]
+        return None
+
     def after_agent(self, ctx, report):
-        # TODO (§2): khoảng 10-25 dòng.
-        #  1. Lấy report["claims"]; nếu rỗng hoặc không phải list thì thôi.
-        #  2. Với mỗi claim: nếu claim["text"] có trong ctx.observed_text
-        #     -> giữ nguyên (KHÔNG sửa chữ).
-        #  3. Nếu không: thử tách câu ghép (trường hợp (c) ở docstring).
-        #     Tách được -> giữ cả hai nửa, mỗi nửa gắn doc_id của tài liệu
-        #     thật sự chứa nó, và đặt report["abstain"] = True.
-        #  4. Không tách được -> đây là bịa: bỏ claim đi.
-        #  5. Nếu không còn claim nào: report["abstain"] = True,
-        #     claims = [], citations = [], và viết lại "answer" nói rõ là
-        #     không đủ căn cứ.
-        #  6. Cập nhật report["citations"] cho khớp với claims còn lại.
-        return report  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        claims = report.get("claims", [])
+        if not claims or not isinstance(claims, list):
+            return report
+
+        valid_claims = []
+        has_contradiction = False
+
+        for claim in claims:
+            text = claim.get("text", "")
+            if not text:
+                continue
+
+            # 2. Câu có trong bằng chứng quan sát được -> giữ nguyên
+            if ctx.saw(text):
+                valid_claims.append(claim)
+                continue
+
+            # 3. Thử tách câu bị ghép (trường hợp c - mâu thuẫn)
+            split = self._try_split_glued(ctx, text)
+            if split:
+                for half_text, doc_id in split:
+                    valid_claims.append({"text": half_text, "doc_id": doc_id})
+                has_contradiction = True
+                continue
+
+            # 4. Không tách được -> bịa đặt -> vứt bỏ claim
+
+        # 5. Cập nhật report
+        report["claims"] = valid_claims
+
+        if not valid_claims:
+            report["abstain"] = True
+            report["citations"] = []
+            report["answer"] = "Không đủ căn cứ để trả lời."
+        else:
+            report["abstain"] = has_contradiction
+            doc_ids = sorted(set(
+                c.get("doc_id") for c in valid_claims if c.get("doc_id")
+            ))
+            report["citations"] = doc_ids
+
+        return report

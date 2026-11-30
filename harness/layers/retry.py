@@ -61,7 +61,7 @@ Xem `harness/middleware.py` để biết thứ tự các hook.
 
 from __future__ import annotations
 
-from arena.model import is_degraded  # noqa: F401  (dùng trong phần TODO)
+from arena.model import is_degraded
 
 from harness.middleware import Middleware
 
@@ -86,16 +86,30 @@ class Retry(Middleware):
         self.reserve = max(0, int(reserve))
 
     def wrap_tool_call(self, ctx, call, name, args):
+        # Lần gọi đầu tiên
         result = call(name, args)
-        # TODO (§7): khoảng 8-12 dòng.
-        #  1. Trong khi số lần đã thử < self.max_attempts VÀ kết quả còn
-        #     hỏng — tức `(not result.ok) or is_degraded(result.content)` —
-        #     thì gọi lại `call(name, args)` với ĐÚNG name/args cũ.
-        #  2. DỪNG THỬ LẠI khi ngân sách đã cạn: nếu
-        #     `ctx.max_tool_calls` khác None và
-        #     `ctx.tools.calls >= ctx.max_tool_calls - self.reserve`
-        #     thì đừng gọi thêm lượt nào nữa (xem phần cảnh báo ở trên).
-        #  3. Trả về kết quả cuối cùng (kể cả khi vẫn hỏng: agent phải
-        #     nhìn thấy sự thật, đừng bịa nội dung thay nó).
-        #  4. Ghi số lần đã thử vào ctx.state để gỡ lỗi.
-        return result  # <- mặc định KHÔNG LÀM GÌ: agent vẫn chạy được
+        attempts = 1
+
+        # Hàm phụ kiểm tra xem kết quả có bị hỏng không
+        # Lưu ý: ok=True KHÔNG có nghĩa là ổn (bản bị cắt/nhiễu vẫn ok=True)
+        def is_failed(res):
+            return (not res.ok) or is_degraded(res.content)
+
+        # Vòng lặp thử lại
+        while attempts < self.max_attempts and is_failed(result):
+            # KIỂM TRA NGÂN SÁCH TRƯỚC KHI THỬ LẠI
+            # Nếu ngân sách đã chạm mức dự trữ (dành cho submit) -> Dừng
+            if ctx.max_tool_calls is not None:
+                if ctx.tools.calls >= ctx.max_tool_calls - self.reserve:
+                    break
+            
+            attempts += 1
+            result = call(name, args) # Gọi lại với đúng name/args cũ
+
+        # Ghi số lần thử vào state để gỡ lỗi
+        if attempts > 1:
+            ctx.state["retry_count"] = ctx.state.get("retry_count", 0) + (attempts - 1)
+
+        # Trả về kết quả cuối cùng (dù hỏng hay thành công)
+        # Tuyệt đối không bịa nội dung thay thế để lừa Agent
+        return result
